@@ -37,6 +37,7 @@ export function SettingsPage({
   onChangeArtistSplitConfig,
   onChangeSettings,
   onReloadConfig,
+  onTracksRemoved,
 }: {
   languagePreference: LanguagePreference;
   artistSplitConfig: ArtistSplitConfig;
@@ -45,6 +46,7 @@ export function SettingsPage({
   onChangeArtistSplitConfig: (config: ArtistSplitConfig) => void;
   onChangeSettings: (settings: DesktopSettings) => void;
   onReloadConfig: () => void;
+  onTracksRemoved: (paths: string[]) => void;
 }) {
   const { t } = useTranslation();
   const update = <K extends keyof DesktopSettings>(key: K, value: DesktopSettings[K]) => onChangeSettings({ ...settings, [key]: value });
@@ -59,7 +61,11 @@ export function SettingsPage({
         setCleanupRunning(true);
         try {
           const result = await cleanupMissingTracks();
+          onTracksRemoved(result.removedPaths);
           message.success(t("settings.cleanupMissingTracksDone", { checked: result.checked, removed: result.removed }));
+          if (result.skippedFolders > 0) {
+            message.warning(t("settings.cleanupMissingTracksSkipped", { count: result.skippedFolders }));
+          }
         } catch (error) {
           message.error(String(error));
         } finally {

@@ -256,6 +256,8 @@ pub(crate) struct LyricLineMatch {
 pub(crate) struct CleanupMissingTracksResult {
     pub(crate) checked: usize,
     pub(crate) removed: usize,
+    pub(crate) skipped_folders: usize,
+    pub(crate) removed_paths: Vec<String>,
 }
 
 fn default_true() -> bool {

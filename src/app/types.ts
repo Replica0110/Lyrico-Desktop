@@ -296,6 +296,8 @@ export type RenamePreview = {
 export type CleanupMissingTracksResult = {
   checked: number;
   removed: number;
+  skippedFolders: number;
+  removedPaths: string[];
 };
 
 export type CustomArtistSeparator = {

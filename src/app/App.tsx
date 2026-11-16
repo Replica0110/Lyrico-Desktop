@@ -864,6 +864,16 @@ function LyricoDesktop() {
     await removeLibraryFolder(path).catch((error) => message.error(String(error)));
   }
 
+  function removeTracksByPaths(paths: string[]) {
+    if (paths.length === 0) return;
+    const removed = new Set(paths.map(normalizePath));
+    invalidateCachedCovers(paths);
+    setTracks((current) => current.filter((track) => !removed.has(normalizePath(track.path))));
+    setSelectedPaths((current) => current.filter((path) => !removed.has(normalizePath(path))));
+    setSelectedPath((current) => current && removed.has(normalizePath(current)) ? undefined : current);
+    setDetailTrack((current) => current && removed.has(normalizePath(current.path)) ? undefined : current);
+  }
+
   function replaceTrack(value: unknown) {
     const nextTrack = asAudioTrack(value);
     if (!nextTrack) return undefined;
@@ -1152,6 +1162,7 @@ function LyricoDesktop() {
             onChangeArtistSplitConfig={changeArtistSplitConfig}
             onChangeSettings={changeDesktopSettings}
             onReloadConfig={reloadConfig}
+            onTracksRemoved={removeTracksByPaths}
           />
         );
       case "songs":

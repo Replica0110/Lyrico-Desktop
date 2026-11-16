@@ -871,14 +871,14 @@ impl Database {
         transaction.commit().map_err(|error| error.to_string())
     }
 
-    /// Every track path in the library, used by the "clean up missing entries" check.
-    pub(crate) async fn list_library_track_paths(&self) -> Result<Vec<String>, String> {
+    /// Every library track with its folder, used by the "clean up missing entries" check.
+    pub(crate) async fn list_library_track_entries(&self) -> Result<Vec<(String, String)>, String> {
         let connection = self.lock()?;
         let mut statement = connection
-            .prepare("SELECT path FROM songs ORDER BY path")
+            .prepare("SELECT folder_path, path FROM songs ORDER BY folder_path, path")
             .map_err(|error| error.to_string())?;
         let rows = statement
-            .query_map([], |row| row.get::<_, String>(0))
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
             .map_err(|error| error.to_string())?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|error| error.to_string())

@@ -8,8 +8,8 @@ use crate::config::{DesktopSettings, PluginBackup};
 use crate::database::IndexedTrack;
 use crate::models::{
     ArtistSplitConfig, AudioTrack, BatchTask, BatchTaskItem, CleanupMissingTracksResult, CustomTag,
-    LibraryFolder, LibraryTrackUpdate, LyricLineMatch, ReplayGainAnalysis, ReplayGainProgress,
-    ScanProgress, StorageInfo, TagUpdate, TrackCover,
+    LibraryFolder, LyricLineMatch, ReplayGainAnalysis, ReplayGainProgress, ScanProgress,
+    StorageInfo, TagUpdate, TrackCover,
 };
 use crate::path_access;
 use crate::paths::resolve_data_paths;
@@ -1432,7 +1432,6 @@ pub(crate) async fn remove_library_folder(
 
 #[tauri::command]
 pub(crate) async fn cleanup_missing_tracks(
-    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<CleanupMissingTracksResult, String> {
     let operation = crate::logging::Operation::new(
@@ -1442,29 +1441,43 @@ pub(crate) async fn cleanup_missing_tracks(
         log::Level::Info,
     );
     let result = async {
-        let paths = state.database.list_library_track_paths().await?;
-        let checked = paths.len();
-        let missing: Vec<String> = paths
-            .into_iter()
-            .filter(|path| !Path::new(path).exists())
-            .collect();
-        let removed = state.database.remove_library_tracks(&missing).await?;
-        for path in &missing {
-            let _ = app.emit(
-                "library-track-updated",
-                LibraryTrackUpdate {
-                    previous_path: path.clone(),
-                    track: None,
-                },
-            );
+        let entries = state.database.list_library_track_entries().await?;
+        // A folder whose root cannot be reached (unplugged drive, offline share, denied access)
+        // is skipped as a whole: its tracks are not missing, they are just not visible right now.
+        let mut folder_available = HashMap::<String, bool>::new();
+        let mut skipped_folders = HashSet::<String>::new();
+        let mut checked = 0usize;
+        let mut missing = Vec::new();
+        for (folder, path) in entries {
+            let available = *folder_available
+                .entry(folder.clone())
+                .or_insert_with(|| Path::new(&folder).is_dir());
+            if !available {
+                skipped_folders.insert(folder);
+                continue;
+            }
+            checked += 1;
+            if !Path::new(&path).exists() {
+                missing.push(path);
+            }
         }
+        let removed = state.database.remove_library_tracks(&missing).await?;
         crate::logging::event(
             log::Level::Info,
             "library",
             "cleanup_missing_tracks",
-            serde_json::json!({"checked":checked,"removed":removed}),
+            serde_json::json!({
+                "checked": checked,
+                "removed": removed,
+                "skippedFolders": skipped_folders.len(),
+            }),
         );
-        Ok(CleanupMissingTracksResult { checked, removed })
+        Ok(CleanupMissingTracksResult {
+            checked,
+            removed,
+            skipped_folders: skipped_folders.len(),
+            removed_paths: missing,
+        })
     }
     .await;
     operation.finish(&result);
