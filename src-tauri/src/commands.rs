@@ -1447,6 +1447,7 @@ pub(crate) async fn cleanup_missing_tracks(
         let mut folder_available = HashMap::<String, bool>::new();
         let mut skipped_folders = HashSet::<String>::new();
         let mut checked = 0usize;
+        let mut unreadable = 0usize;
         let mut missing = Vec::new();
         for (folder, path) in entries {
             let available = *folder_available
@@ -1457,8 +1458,20 @@ pub(crate) async fn cleanup_missing_tracks(
                 continue;
             }
             checked += 1;
-            if !Path::new(&path).exists() {
-                missing.push(path);
+            // Only "the file does not exist" counts as missing. Access errors keep the entry:
+            // a file we cannot read is not a file the user deleted.
+            match std::fs::metadata(&path) {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => missing.push(path),
+                Err(error) => {
+                    unreadable += 1;
+                    crate::logging::event(
+                        log::Level::Warn,
+                        "library",
+                        "cleanup_missing_tracks.unreadable",
+                        serde_json::json!({"path":path,"error":error.to_string()}),
+                    );
+                }
             }
         }
         let removed = state.database.remove_library_tracks(&missing).await?;
@@ -1469,12 +1482,14 @@ pub(crate) async fn cleanup_missing_tracks(
             serde_json::json!({
                 "checked": checked,
                 "removed": removed,
+                "unreadable": unreadable,
                 "skippedFolders": skipped_folders.len(),
             }),
         );
         Ok(CleanupMissingTracksResult {
             checked,
             removed,
+            unreadable,
             skipped_folders: skipped_folders.len(),
             removed_paths: missing,
         })

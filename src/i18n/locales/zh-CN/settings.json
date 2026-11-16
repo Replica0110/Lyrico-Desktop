@@ -45,6 +45,7 @@
     "cleanupMissingTracksConfirm": "将逐条检查音乐库中的文件，已删除的条目会从库中移除，磁盘上的文件不受影响；当前无法访问的文件夹会整体跳过",
     "cleanupMissingTracksDone": "已检查 {{checked}} 首，移除 {{removed}} 条失效记录",
     "cleanupMissingTracksSkipped": "{{count}} 个文件夹当前无法访问，已跳过",
+    "cleanupMissingTracksUnreadable": "{{count}} 个文件无法读取，已保留",
     "lyricIndex": "歌词搜索",
     "lyricIndexHint": "在本地音乐库搜索时包含歌词文本",
     "artistPosterFolder": "艺术家海报文件夹",

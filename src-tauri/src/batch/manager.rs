@@ -3,12 +3,14 @@ use crate::database::Database;
 use crate::models::BatchTask;
 use rayon::ThreadPoolBuilder;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 
 pub(super) struct ActiveBatchTask {
     cancelled: Arc<AtomicBool>,
+    live_workers: Arc<AtomicUsize>,
+    abort_reason: Mutex<Option<String>>,
     item_cancellations: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
 
@@ -16,8 +18,16 @@ impl ActiveBatchTask {
     fn new() -> Self {
         Self {
             cancelled: Arc::new(AtomicBool::new(false)),
+            live_workers: Arc::new(AtomicUsize::new(0)),
+            abort_reason: Mutex::new(None),
             item_cancellations: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Item threads that are still running, including ones that already timed out.
+    /// A timed-out thread cannot be killed, so it keeps counting until the native call returns.
+    pub(super) fn live_workers(&self) -> Arc<AtomicUsize> {
+        self.live_workers.clone()
     }
 
     pub(super) fn item_cancellation(&self, item_id: &str) -> Arc<AtomicBool> {
@@ -33,6 +43,24 @@ impl ActiveBatchTask {
 
     pub(super) fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
+    }
+
+    /// Reason set when the task stopped on its own, e.g. too many stuck item threads.
+    pub(super) fn abort_reason(&self) -> Option<String> {
+        self.abort_reason
+            .lock()
+            .ok()
+            .and_then(|reason| reason.clone())
+    }
+
+    /// Stop the task without user intent, used when too many item threads are stuck.
+    pub(super) fn abort(&self, reason: String) {
+        if let Ok(mut current) = self.abort_reason.lock() {
+            if current.is_none() {
+                *current = Some(reason);
+            }
+        }
+        self.cancel();
     }
 
     fn cancel(&self) {

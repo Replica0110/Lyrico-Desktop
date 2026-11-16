@@ -45,6 +45,7 @@
     "cleanupMissingTracksConfirm": "Every library file is checked. Entries whose files were deleted are removed from the library; files on disk are not touched. Folders that cannot be reached right now are skipped.",
     "cleanupMissingTracksDone": "Checked {{checked}} tracks and removed {{removed}} missing entries.",
     "cleanupMissingTracksSkipped": "{{count}} folders could not be reached and were skipped.",
+    "cleanupMissingTracksUnreadable": "{{count}} files could not be read and were kept.",
     "lyricIndex": "Lyric search",
     "lyricIndexHint": "Include lyric text when searching the local library.",
     "artistPosterFolder": "Artist poster folder",

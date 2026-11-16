@@ -296,6 +296,7 @@ export type RenamePreview = {
 export type CleanupMissingTracksResult = {
   checked: number;
   removed: number;
+  unreadable: number;
   skippedFolders: number;
   removedPaths: string[];
 };

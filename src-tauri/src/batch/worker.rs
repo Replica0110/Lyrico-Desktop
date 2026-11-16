@@ -84,22 +84,30 @@ async fn run_task_inner(
     .await
     .map_err(|error| error.to_string())?;
 
-    let terminal = if active.is_cancelled() {
+    let abort_reason = active.abort_reason();
+    // An automatic abort is a failure, not something the user asked for.
+    let terminal = if abort_reason.is_some() {
+        "failed"
+    } else if active.is_cancelled() {
         "cancelled"
     } else {
         "succeeded"
     };
     if active.is_cancelled() {
+        let reason = abort_reason
+            .clone()
+            .unwrap_or_else(|| "Batch task cancelled".to_string());
         database
-            .cancel_pending_batch_items(&task_id, "Batch task cancelled")
+            .cancel_pending_batch_items(&task_id, &reason)
             .await?;
     }
+    let error_message = match (&abort_reason, terminal) {
+        (Some(reason), _) => Some(reason.clone()),
+        (None, "cancelled") => Some("Batch task cancelled".to_string()),
+        _ => None,
+    };
     let task = database
-        .finish_batch_task(
-            &task_id,
-            terminal,
-            (terminal == "cancelled").then(|| "Batch task cancelled".to_string()),
-        )
+        .finish_batch_task(&task_id, terminal, error_message)
         .await?;
     crate::logging::event(
         if task.failure_count > 0 {
@@ -147,6 +155,7 @@ fn process_item(
     // Native tag/codec calls cannot be interrupted from the outside. Run each item on
     // its own thread so a blocked file is reported as failed while the pool moves on.
     let abandoned = Arc::new(AtomicBool::new(false));
+    let live_workers = active.live_workers();
     let (finished_tx, finished_rx) = std::sync::mpsc::channel::<()>();
     let worker_app = app.clone();
     let worker_database = database.clone();
@@ -154,6 +163,8 @@ fn process_item(
     let worker_item = item.clone();
     let worker_cancellation = cancellation.clone();
     let worker_abandoned = abandoned.clone();
+    let worker_counter = live_workers.clone();
+    worker_counter.fetch_add(1, Ordering::Relaxed);
     let spawn_result = std::thread::Builder::new()
         .name(format!("lyrico-batch-{}", item.item_id))
         .spawn(move || {
@@ -167,10 +178,13 @@ fn process_item(
                 worker_abandoned.as_ref(),
                 processor.as_ref(),
             );
+            // A timed-out thread is only released here, when the native call finally returns.
+            worker_counter.fetch_sub(1, Ordering::Relaxed);
             let _ = finished_tx.send(());
         });
 
     if let Err(error) = spawn_result {
+        live_workers.fetch_sub(1, Ordering::Relaxed);
         update_item(
             &app,
             &database,
@@ -190,11 +204,12 @@ fn process_item(
             // Tell the late worker to drop its result so it cannot overwrite this status.
             abandoned.store(true, Ordering::Relaxed);
             cancellation.store(true, Ordering::Relaxed);
+            let live = live_workers.load(Ordering::Relaxed);
             crate::logging::event(
                 log::Level::Warn,
                 "batch",
                 "item.timeout",
-                serde_json::json!({"taskId":task.task_id,"itemId":item.item_id,"songPath":item.song_path,"timeoutSeconds":ITEM_PROCESS_TIMEOUT.as_secs()}),
+                serde_json::json!({"taskId":task.task_id,"itemId":item.item_id,"songPath":item.song_path,"timeoutSeconds":ITEM_PROCESS_TIMEOUT.as_secs(),"liveWorkers":live}),
             );
             update_item(
                 &app,
@@ -209,6 +224,19 @@ fn process_item(
                     ITEM_PROCESS_TIMEOUT.as_secs()
                 )),
             );
+            // Every stuck thread keeps its native handle and stack until the call returns.
+            // Past this point the batch stops instead of piling up more of them.
+            if live >= MAX_LIVE_WORKERS && !active.is_cancelled() {
+                crate::logging::event(
+                    log::Level::Error,
+                    "batch",
+                    "task.aborted_stuck_workers",
+                    serde_json::json!({"taskId":task.task_id,"liveWorkers":live,"limit":MAX_LIVE_WORKERS}),
+                );
+                active.abort(format!(
+                    "Stopped because {live} files were still unfinished after a timeout; the remaining files were left untouched"
+                ));
+            }
         }
         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
             update_item(
@@ -435,6 +463,9 @@ fn update_item(
 }
 
 const ITEM_PROCESS_TIMEOUT: Duration = Duration::from_secs(120);
+// A timed-out item thread keeps its native handle until the call returns. The pool runs at
+// most 5 items at a time, so this ceiling is reached only when several threads are stuck.
+const MAX_LIVE_WORKERS: usize = 12;
 
 fn parse_concurrency(config_json: Option<&str>) -> usize {
     config_json

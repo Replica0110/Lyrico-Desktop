@@ -63,6 +63,9 @@ export function SettingsPage({
           const result = await cleanupMissingTracks();
           onTracksRemoved(result.removedPaths);
           message.success(t("settings.cleanupMissingTracksDone", { checked: result.checked, removed: result.removed }));
+          if (result.unreadable > 0) {
+            message.warning(t("settings.cleanupMissingTracksUnreadable", { count: result.unreadable }));
+          }
           if (result.skippedFolders > 0) {
             message.warning(t("settings.cleanupMissingTracksSkipped", { count: result.skippedFolders }));
           }
