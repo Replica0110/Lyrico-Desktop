@@ -5,8 +5,9 @@ use crate::database::Database;
 use crate::models::{BatchTask, BatchTaskItem, LibraryTrackUpdate};
 use rayon::prelude::*;
 use serde_json::Value;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
 pub(super) async fn run_task(
@@ -69,13 +70,13 @@ async fn run_task_inner(
         pool.install(|| {
             items.par_iter().for_each(|item| {
                 process_item(
-                    &app_for_worker,
-                    &database_for_worker,
-                    &task_for_worker,
-                    item,
-                    &artist_separator,
-                    &active_for_worker,
-                    processor.as_ref(),
+                    app_for_worker.clone(),
+                    database_for_worker.clone(),
+                    task_for_worker.clone(),
+                    item.clone(),
+                    artist_separator.clone(),
+                    active_for_worker.clone(),
+                    processor.clone(),
                 );
             });
         });
@@ -116,13 +117,13 @@ async fn run_task_inner(
 }
 
 fn process_item(
-    app: &AppHandle,
-    database: &Database,
-    task: &BatchTask,
-    item: &BatchTaskItem,
-    artist_separator: &str,
-    active: &ActiveBatchTask,
-    processor: &dyn super::processor::BatchProcessor,
+    app: AppHandle,
+    database: Database,
+    task: BatchTask,
+    item: BatchTaskItem,
+    artist_separator: String,
+    active: Arc<ActiveBatchTask>,
+    processor: Arc<dyn super::processor::BatchProcessor>,
 ) {
     let cancellation = active.item_cancellation(&item.item_id);
     if active.is_cancelled() {
@@ -130,10 +131,10 @@ fn process_item(
     }
     if cancellation.load(Ordering::Relaxed) {
         update_item(
-            app,
-            database,
-            task,
-            item,
+            &app,
+            &database,
+            &task,
+            &item,
             "cancelled",
             0.0,
             None,
@@ -141,12 +142,107 @@ fn process_item(
         );
         return;
     }
-    update_item(app, database, task, item, "running", 0.0, None, None);
+    update_item(&app, &database, &task, &item, "running", 0.0, None, None);
+
+    // Native tag/codec calls cannot be interrupted from the outside. Run each item on
+    // its own thread so a blocked file is reported as failed while the pool moves on.
+    let abandoned = Arc::new(AtomicBool::new(false));
+    let (finished_tx, finished_rx) = std::sync::mpsc::channel::<()>();
+    let worker_app = app.clone();
+    let worker_database = database.clone();
+    let worker_task = task.clone();
+    let worker_item = item.clone();
+    let worker_cancellation = cancellation.clone();
+    let worker_abandoned = abandoned.clone();
+    let spawn_result = std::thread::Builder::new()
+        .name(format!("lyrico-batch-{}", item.item_id))
+        .spawn(move || {
+            run_item(
+                &worker_app,
+                &worker_database,
+                &worker_task,
+                &worker_item,
+                &artist_separator,
+                worker_cancellation.as_ref(),
+                worker_abandoned.as_ref(),
+                processor.as_ref(),
+            );
+            let _ = finished_tx.send(());
+        });
+
+    if let Err(error) = spawn_result {
+        update_item(
+            &app,
+            &database,
+            &task,
+            &item,
+            "failed",
+            0.0,
+            None,
+            Some(format!("Could not start the item worker: {error}")),
+        );
+        return;
+    }
+
+    match finished_rx.recv_timeout(ITEM_PROCESS_TIMEOUT) {
+        Ok(()) => {}
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            // Tell the late worker to drop its result so it cannot overwrite this status.
+            abandoned.store(true, Ordering::Relaxed);
+            cancellation.store(true, Ordering::Relaxed);
+            crate::logging::event(
+                log::Level::Warn,
+                "batch",
+                "item.timeout",
+                serde_json::json!({"taskId":task.task_id,"itemId":item.item_id,"songPath":item.song_path,"timeoutSeconds":ITEM_PROCESS_TIMEOUT.as_secs()}),
+            );
+            update_item(
+                &app,
+                &database,
+                &task,
+                &item,
+                "failed",
+                1.0,
+                None,
+                Some(format!(
+                    "No result after {} seconds; the file may be locked, offline, or unreadable",
+                    ITEM_PROCESS_TIMEOUT.as_secs()
+                )),
+            );
+        }
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+            update_item(
+                &app,
+                &database,
+                &task,
+                &item,
+                "failed",
+                1.0,
+                None,
+                Some("The item worker stopped unexpectedly".to_string()),
+            );
+        }
+    }
+}
+
+fn run_item(
+    app: &AppHandle,
+    database: &Database,
+    task: &BatchTask,
+    item: &BatchTaskItem,
+    artist_separator: &str,
+    cancellation: &AtomicBool,
+    abandoned: &AtomicBool,
+    processor: &dyn super::processor::BatchProcessor,
+) {
     let app_for_progress = app.clone();
     let database_for_progress = database.clone();
     let task_id = task.task_id.clone();
     let item_id = item.item_id.clone();
     let mut on_progress = move |progress: f64| {
+        if abandoned.load(Ordering::Relaxed) {
+            return;
+        }
         if let Ok(snapshot) = tauri::async_runtime::block_on(
             database_for_progress
                 .update_batch_task_item_result(&task_id, &item_id, "running", progress, None, None),
@@ -161,10 +257,13 @@ fn process_item(
             task,
             item,
             artist_separator,
-            cancelled: cancellation.as_ref(),
+            cancelled: cancellation,
         },
         &mut on_progress,
     );
+    if abandoned.load(Ordering::Relaxed) {
+        return;
+    }
     match result {
         Ok(outcome) => {
             let database_result = outcome.updated_track.as_ref().map(|track| {
@@ -334,6 +433,8 @@ fn update_item(
         );
     }
 }
+
+const ITEM_PROCESS_TIMEOUT: Duration = Duration::from_secs(120);
 
 fn parse_concurrency(config_json: Option<&str>) -> usize {
     config_json
