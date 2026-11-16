@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import i18n from "../i18n";
-import type { ArtistSplitConfig, AudioTrack, BatchTask, BatchTaskItem, CharacterMappingRule, CustomTag, DesktopSettings, LibraryFolder, PluginInstallResult, RenamePreview, ReplayGainAnalysis, PluginSourceKind, SourcePlugin, StorageInfo, TagForm } from "../app/types";
+import type { ArtistSplitConfig, AudioTrack, BatchTask, BatchTaskItem, CharacterMappingRule, CleanupMissingTracksResult, CustomTag, DesktopSettings, LibraryFolder, PluginInstallResult, RenamePreview, ReplayGainAnalysis, PluginSourceKind, SourcePlugin, StorageInfo, TagForm } from "../app/types";
 
 export async function scanFolder(folderPath: string) {
   return invoke<AudioTrack[]>("scan_folder", { folderPath });
@@ -137,6 +137,10 @@ export async function upsertLibraryFolder(folder: LibraryFolder) {
 
 export async function removeLibraryFolder(path: string) {
   return invoke<void>("remove_library_folder", { path });
+}
+
+export async function cleanupMissingTracks() {
+  return invoke<CleanupMissingTracksResult>("cleanup_missing_tracks");
 }
 
 export async function getStorageInfo() {

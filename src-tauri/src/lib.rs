@@ -20,17 +20,18 @@ mod tray;
 use batch::BatchManager;
 use commands::{
     analyze_replay_gain, cancel_batch_task, cancel_batch_task_item, cancel_replay_gain,
-    create_batch_task, delete_batch_tasks, export_config, fetch_remote_image, get_storage_info,
-    import_config, install_source_plugin_archive, invoke_source_plugin, load_artist_split_config,
-    load_batch_task_items, load_batch_tasks, load_custom_tags, load_desktop_settings,
-    load_library_folders, load_library_track, load_library_tracks, load_library_tracks_by_paths,
-    load_source_plugins, load_track_covers, open_logs_directory, preview_batch_rename,
-    preview_source_plugin_archive, read_audio_file, read_image_file, read_text_file,
-    remove_library_folder, reorder_plugin_sources, report_frontend_error, retry_failed_batch_items,
-    save_artist_split_config, save_audio_tags, save_desktop_settings, save_source_plugin_settings,
-    scan_folder, search_lyrics_lines, set_plugin_source_enabled, set_source_plugin_enabled,
-    set_source_plugin_order, set_tray_labels, start_batch_task, uninstall_source_plugin,
-    upsert_library_folder, write_image_file, write_text_file,
+    cleanup_missing_tracks, create_batch_task, delete_batch_tasks, export_config,
+    fetch_remote_image, get_storage_info, import_config, install_source_plugin_archive,
+    invoke_source_plugin, load_artist_split_config, load_batch_task_items, load_batch_tasks,
+    load_custom_tags, load_desktop_settings, load_library_folders, load_library_track,
+    load_library_tracks, load_library_tracks_by_paths, load_source_plugins, load_track_covers,
+    open_logs_directory, preview_batch_rename, preview_source_plugin_archive, read_audio_file,
+    read_image_file, read_text_file, remove_library_folder, reorder_plugin_sources,
+    report_frontend_error, retry_failed_batch_items, save_artist_split_config, save_audio_tags,
+    save_desktop_settings, save_source_plugin_settings, scan_folder, search_lyrics_lines,
+    set_plugin_source_enabled, set_source_plugin_enabled, set_source_plugin_order,
+    set_tray_labels, start_batch_task, uninstall_source_plugin, upsert_library_folder,
+    write_image_file, write_text_file,
 };
 use database::Database;
 use lyrics_commands::{
@@ -147,6 +148,7 @@ pub fn run() {
             save_desktop_settings,
             upsert_library_folder,
             remove_library_folder,
+            cleanup_missing_tracks,
             get_storage_info,
             analyze_replay_gain,
             cancel_replay_gain,

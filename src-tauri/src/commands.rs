@@ -7,9 +7,9 @@ use crate::config as app_config;
 use crate::config::{DesktopSettings, PluginBackup};
 use crate::database::IndexedTrack;
 use crate::models::{
-    ArtistSplitConfig, AudioTrack, BatchTask, BatchTaskItem, CustomTag, LibraryFolder,
-    LyricLineMatch, ReplayGainAnalysis, ReplayGainProgress, ScanProgress, StorageInfo, TagUpdate,
-    TrackCover,
+    ArtistSplitConfig, AudioTrack, BatchTask, BatchTaskItem, CleanupMissingTracksResult, CustomTag,
+    LibraryFolder, LibraryTrackUpdate, LyricLineMatch, ReplayGainAnalysis, ReplayGainProgress,
+    ScanProgress, StorageInfo, TagUpdate, TrackCover,
 };
 use crate::path_access;
 use crate::paths::resolve_data_paths;
@@ -1424,6 +1424,47 @@ pub(crate) async fn remove_library_folder(
     let result = async {
         path_access::ensure_allowed(&app, &state, Path::new(&path)).await?;
         state.database.remove_folder(&path).await
+    }
+    .await;
+    operation.finish(&result);
+    result
+}
+
+#[tauri::command]
+pub(crate) async fn cleanup_missing_tracks(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<CleanupMissingTracksResult, String> {
+    let operation = crate::logging::Operation::new(
+        "library",
+        "cleanup_missing_tracks",
+        serde_json::json!({}),
+        log::Level::Info,
+    );
+    let result = async {
+        let paths = state.database.list_library_track_paths().await?;
+        let checked = paths.len();
+        let missing: Vec<String> = paths
+            .into_iter()
+            .filter(|path| !Path::new(path).exists())
+            .collect();
+        let removed = state.database.remove_library_tracks(&missing).await?;
+        for path in &missing {
+            let _ = app.emit(
+                "library-track-updated",
+                LibraryTrackUpdate {
+                    previous_path: path.clone(),
+                    track: None,
+                },
+            );
+        }
+        crate::logging::event(
+            log::Level::Info,
+            "library",
+            "cleanup_missing_tracks",
+            serde_json::json!({"checked":checked,"removed":removed}),
+        );
+        Ok(CleanupMissingTracksResult { checked, removed })
     }
     .await;
     operation.finish(&result);
