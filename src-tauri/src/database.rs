@@ -1034,7 +1034,8 @@ impl Database {
         let changed = connection
             .execute(
                 "UPDATE batch_task_items SET status = ?3, progress = ?4, result_json = ?5,
-                    error_message = ?6, updated_at = ?7 WHERE task_id = ?1 AND item_id = ?2",
+                    error_message = ?6, updated_at = ?7 WHERE task_id = ?1 AND item_id = ?2
+                    AND (status NOT IN ('succeeded','failed','skipped','cancelled') OR status = ?3)",
                 params![
                     task_id,
                     item_id,
@@ -1047,7 +1048,18 @@ impl Database {
             )
             .map_err(|error| error.to_string())?;
         if changed != 1 {
-            return Err("Batch task item was not found".to_string());
+            let exists: bool = connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM batch_task_items WHERE task_id = ?1 AND item_id = ?2)",
+                    params![task_id, item_id],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
+            if !exists {
+                return Err("Batch task item was not found".to_string());
+            }
+            // A finished item keeps its first terminal status; late writes are ignored.
+            return load_batch_task(&connection, task_id);
         }
         connection.execute(
             "UPDATE batch_tasks SET
