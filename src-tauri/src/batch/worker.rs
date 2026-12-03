@@ -349,10 +349,7 @@ fn run_item(
                     Err(error) => log::warn!("Batch library update could not be published: {error}"),
                 }
             } else if task.task_type == "deleteFiles" {
-                let _ = app.emit("library-track-updated", LibraryTrackUpdate {
-                    previous_path: item.song_path.clone(),
-                    track: None,
-                });
+                emit_library_track_removed(app, item);
             }
             update_item(
                 app,
@@ -365,16 +362,13 @@ fn run_item(
                 None,
             );
         }
-        Err(ProcessError::Skipped(reason)) => update_item(
-            app,
-            database,
-            task,
-            item,
-            "skipped",
-            1.0,
-            None,
-            Some(reason),
-        ),
+        Err(ProcessError::Skipped(reason)) => {
+            // 删除任务跳过时，文件本来就不在，但库记录已经清掉，界面要跟着移除
+            if task.task_type == "deleteFiles" {
+                emit_library_track_removed(app, item);
+            }
+            update_item(app, database, task, item, "skipped", 1.0, None, Some(reason));
+        }
         Err(ProcessError::Cancelled(reason)) => {
             emit_replay_terminal(app, task, item, "cancelled", Some(reason.clone()));
             update_item(
@@ -393,6 +387,17 @@ fn run_item(
             update_item(app, database, task, item, "failed", 1.0, None, Some(reason));
         }
     }
+}
+
+/// 删除类任务清掉库记录后，通知界面把这一行移除
+fn emit_library_track_removed(app: &AppHandle, item: &BatchTaskItem) {
+    let _ = app.emit(
+        "library-track-updated",
+        LibraryTrackUpdate {
+            previous_path: item.song_path.clone(),
+            track: None,
+        },
+    );
 }
 
 fn emit_replay_terminal(
