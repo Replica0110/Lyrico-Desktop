@@ -5,7 +5,7 @@ use crate::database::Database;
 use crate::models::{BatchTask, BatchTaskItem, LibraryTrackUpdate};
 use rayon::prelude::*;
 use serde_json::Value;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
@@ -168,6 +168,8 @@ fn process_item(
     let spawn_result = std::thread::Builder::new()
         .name(format!("lyrico-batch-{}", item.item_id))
         .spawn(move || {
+            // Releases the slot on unwind too, so a panicking item cannot fake a stuck worker.
+            let _slot = LiveWorkerSlot(worker_counter);
             run_item(
                 &worker_app,
                 &worker_database,
@@ -178,8 +180,7 @@ fn process_item(
                 worker_abandoned.as_ref(),
                 processor.as_ref(),
             );
-            // A timed-out thread is only released here, when the native call finally returns.
-            worker_counter.fetch_sub(1, Ordering::Relaxed);
+            // A timed-out thread is only released when the native call finally returns.
             let _ = finished_tx.send(());
         });
 
@@ -219,8 +220,9 @@ fn process_item(
                 "failed",
                 1.0,
                 None,
+                // The thread keeps running, so the file may already have been changed.
                 Some(format!(
-                    "No result after {} seconds; the file may be locked, offline, or unreadable",
+                    "No result after {} seconds; the result is unknown and the file may already have been changed",
                     ITEM_PROCESS_TIMEOUT.as_secs()
                 )),
             );
@@ -234,7 +236,7 @@ fn process_item(
                     serde_json::json!({"taskId":task.task_id,"liveWorkers":live,"limit":MAX_LIVE_WORKERS}),
                 );
                 active.abort(format!(
-                    "Stopped because {live} files were still unfinished after a timeout; the remaining files were left untouched"
+                    "Stopped because {live} files were still unfinished after a timeout; files that had not started were left untouched"
                 ));
             }
         }
@@ -467,6 +469,15 @@ const ITEM_PROCESS_TIMEOUT: Duration = Duration::from_secs(120);
 // most 5 items at a time, so this ceiling is reached only when several threads are stuck.
 const MAX_LIVE_WORKERS: usize = 12;
 
+/// One live item-thread slot, released on drop so an unwinding thread cannot leak it.
+struct LiveWorkerSlot(Arc<AtomicUsize>);
+
+impl Drop for LiveWorkerSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 fn parse_concurrency(config_json: Option<&str>) -> usize {
     config_json
         .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
@@ -474,4 +485,24 @@ fn parse_concurrency(config_json: Option<&str>) -> usize {
         .and_then(|value| usize::try_from(value).ok())
         .unwrap_or(3)
         .clamp(1, 5)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_worker_slot_releases_on_panic() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        counter.fetch_add(1, Ordering::Relaxed);
+        let result = std::panic::catch_unwind({
+            let counter = counter.clone();
+            move || {
+                let _slot = LiveWorkerSlot(counter);
+                panic!("item worker panicked");
+            }
+        });
+        assert!(result.is_err());
+        assert_eq!(counter.load(Ordering::Relaxed), 0);
+    }
 }
