@@ -162,9 +162,6 @@ function FileInformation({ track }: { track: AudioTrack }) {
         { key: "bitrate", label: t("details.bitrate"), children: track.bitrate ? `${track.bitrate} kbps` : "—" },
         { key: "sampleRate", label: t("details.sampleRate"), children: track.sampleRate ? `${(track.sampleRate / 1000).toFixed(1)} kHz` : "—" },
         { key: "channels", label: t("details.channels"), children: track.channels ? `${track.channels} ch` : "—" },
-        { key: "title", label: t("details.titleField"), children: track.title || "—" },
-        { key: "artist", label: t("details.artist"), children: track.artist || "—" },
-        { key: "album", label: t("details.album"), span: 2, children: track.album || "—" },
         { key: "path", label: t("details.file"), span: 2, children: <Text type="secondary" copyable={{ text: track.path }} className="file-path">{track.path}</Text> },
       ]}
     />
