@@ -151,16 +151,9 @@ fn build_target_path(
     rename_format: &str,
     rules: &[CharacterMappingRule],
 ) -> Result<PathBuf, String> {
-    let placeholder = Regex::new(r"@(\d+)").map_err(|error| error.to_string())?;
-    let generated = placeholder.replace_all(rename_format, |captures: &Captures<'_>| {
-        placeholder_value(captures.get(1).map(|value| value.as_str()), track).unwrap_or_else(|| {
-            captures
-                .get(0)
-                .map_or("", |value| value.as_str())
-                .to_string()
-        })
-    });
-    let mut file_stem = sanitize_file_name(&generated, rules);
+    let mut file_stem = render_file_name(rename_format, track)
+        .map(|generated| sanitize_file_name(&generated, rules))
+        .unwrap_or_default();
     if file_stem.is_empty() {
         file_stem = original_path
             .file_stem()
@@ -182,6 +175,19 @@ fn build_target_path(
         || PathBuf::from(&file_name),
         |parent| parent.join(&file_name),
     ))
+}
+
+pub(super) fn render_file_name(format: &str, track: &AudioTrack) -> Option<String> {
+    let placeholder = Regex::new(r"@(\d+)").ok()?;
+    let generated = placeholder.replace_all(format, |captures: &Captures<'_>| {
+        placeholder_value(captures.get(1).map(|value| value.as_str()), track).unwrap_or_else(|| {
+            captures
+                .get(0)
+                .map_or("", |value| value.as_str())
+                .to_string()
+        })
+    });
+    Some(generated.into_owned())
 }
 
 fn placeholder_value(index: Option<&str>, track: &AudioTrack) -> Option<String> {

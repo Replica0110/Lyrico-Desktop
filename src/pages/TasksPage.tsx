@@ -70,6 +70,15 @@ type RenameFilesConfig = {
   concurrency: number;
 };
 
+type ExportDestination = "selectedDirectory" | "audioDirectory";
+type ExportConfig = {
+  destinationDirectory: string;
+  destination?: ExportDestination;
+  fileNameFormat?: string;
+  targetFormat?: LyricFormat;
+  concurrency: number;
+};
+
 const batchEditFields = [
   ["title", "details.titleField", "text"], ["artist", "details.artist", "text"],
   ["albumArtist", "details.albumArtist", "text"], ["album", "details.album", "text"],
@@ -470,15 +479,25 @@ export function TasksPage({ tracks, plugins, selectedPaths, settings, artistSepa
     }
   }
 
-  async function runBatchExport(taskType: "exportLyrics" | "exportCover", destinationDirectory: string, concurrency: number) {
+  async function runBatchExport(taskType: "exportLyrics" | "exportCover", config: ExportConfig) {
     const active = taskType === "exportLyrics" ? exportLyricsIsActive : exportCoverIsActive;
-    if (selectedTracks.length === 0 || active || !destinationDirectory) return;
+    const audioDirectory = taskType === "exportLyrics" && config.destination === "audioDirectory";
+    const destinationDirectory = audioDirectory ? "" : config.destinationDirectory;
+    if (selectedTracks.length === 0 || active || (!audioDirectory && !destinationDirectory)) return;
     setSubmitting(true);
     try {
       const created = await createBatchTask(
         taskType,
         selectedTracks.map((track) => track.path),
-        JSON.stringify({ destinationDirectory, concurrency }),
+        JSON.stringify(taskType === "exportLyrics"
+          ? {
+              destinationDirectory,
+              destination: config.destination ?? "selectedDirectory",
+              fileNameFormat: config.fileNameFormat ?? "",
+              targetFormat: config.targetFormat ?? null,
+              concurrency: config.concurrency,
+            }
+          : { destinationDirectory, concurrency: config.concurrency }),
       );
       if (taskType === "exportLyrics") applyTaskSnapshot(setActiveExportLyricsTask, created);
       else applyTaskSnapshot(setActiveExportCoverTask, created);
@@ -613,7 +632,7 @@ export function TasksPage({ tracks, plugins, selectedPaths, settings, artistSepa
           tracks={tracksForTask(activeExportLyricsTask)}
           task={activeExportLyricsTask}
           submitting={submitting}
-          onRun={(destinationDirectory, concurrency) => runBatchExport("exportLyrics", destinationDirectory, concurrency)}
+          onRun={(config) => runBatchExport("exportLyrics", config)}
           onCancel={() => cancelBatchExport("exportLyrics")}
         />
       ) : operation === "exportCover" ? (
@@ -622,7 +641,7 @@ export function TasksPage({ tracks, plugins, selectedPaths, settings, artistSepa
           tracks={tracksForTask(activeExportCoverTask)}
           task={activeExportCoverTask}
           submitting={submitting}
-          onRun={(destinationDirectory, concurrency) => runBatchExport("exportCover", destinationDirectory, concurrency)}
+          onRun={(config) => runBatchExport("exportCover", config)}
           onCancel={() => cancelBatchExport("exportCover")}
         />
       ) : operation === "delete" ? (
@@ -1362,15 +1381,21 @@ function ExportPanel({ exportType, tracks, task, submitting, onRun, onCancel }: 
   tracks: AudioTrack[];
   task?: BatchTask;
   submitting: boolean;
-  onRun: (destinationDirectory: string, concurrency: number) => void;
+  onRun: (config: ExportConfig) => void;
   onCancel: () => void;
 }) {
   const { t } = useTranslation();
   const selectionMismatch = useContext(SelectionMismatchContext);
   const { message } = App.useApp();
+  const [destination, setDestination] = useState<ExportDestination>("selectedDirectory");
   const [destinationDirectory, setDestinationDirectory] = useState("");
+  const [fileNameFormat, setFileNameFormat] = useState("");
+  const [targetFormat, setTargetFormat] = useState<LyricFormat>();
   const [concurrency, setConcurrency] = useState(3);
   const exportsLyrics = exportType === "exportLyrics";
+  const destinationReady = exportsLyrics
+    ? destination === "audioDirectory" || Boolean(destinationDirectory)
+    : Boolean(destinationDirectory);
 
   async function chooseDestination() {
     try {
@@ -1413,10 +1438,53 @@ function ExportPanel({ exportType, tracks, task, submitting, onRun, onCancel }: 
     <section className="batch-panel">
       <div className="batch-panel-toolbar">
         <Space orientation="vertical" size={8} className="full-width">
-          <Space.Compact className="full-width">
-            <Input value={destinationDirectory} readOnly placeholder={t("tasks.exportDestinationPlaceholder")} />
-            <Button icon={<FolderOpenOutlined />} onClick={chooseDestination}>{t("tasks.browse")}</Button>
-          </Space.Compact>
+          {exportsLyrics ? (
+            <>
+              <Space wrap>
+                <Select
+                  aria-label={t("tasks.exportDestination")}
+                  value={destination}
+                  style={{ width: 150 }}
+                  onChange={setDestination}
+                  options={[
+                    { value: "selectedDirectory", label: t("tasks.exportDestinationSelectedDirectory") },
+                    { value: "audioDirectory", label: t("tasks.exportDestinationAudioDirectory") },
+                  ]}
+                />
+                {destination === "selectedDirectory" ? (
+                  <Space.Compact style={{ width: 360 }}>
+                    <Input value={destinationDirectory} readOnly placeholder={t("tasks.exportDestinationPlaceholder")} />
+                    <Button icon={<FolderOpenOutlined />} onClick={chooseDestination}>{t("tasks.browse")}</Button>
+                  </Space.Compact>
+                ) : null}
+              </Space>
+              <Space wrap>
+                <Input
+                  aria-label={t("tasks.fileName")}
+                  value={fileNameFormat}
+                  onChange={(event) => setFileNameFormat(event.target.value)}
+                  placeholder={t("tasks.exportFileNameHint")}
+                  style={{ width: 240 }}
+                />
+                <Select
+                  aria-label={t("tasks.exportTargetFormat")}
+                  value={targetFormat ?? "keep"}
+                  style={{ width: 150 }}
+                  onChange={(value) => setTargetFormat(value === "keep" ? undefined : value as LyricFormat)}
+                  options={[
+                    { value: "keep", label: t("tasks.exportKeepFormat") },
+                    ...LYRIC_FORMATS.map((format) => ({ value: format, label: t(`lyrics.formats.${format}`) })),
+                  ]}
+                />
+              </Space>
+              <Text type="secondary">{t("tasks.renamePlaceholderHint")}</Text>
+            </>
+          ) : (
+            <Space.Compact className="full-width">
+              <Input value={destinationDirectory} readOnly placeholder={t("tasks.exportDestinationPlaceholder")} />
+              <Button icon={<FolderOpenOutlined />} onClick={chooseDestination}>{t("tasks.browse")}</Button>
+            </Space.Compact>
+          )}
           <Space wrap>
             <Select
               value={concurrency}
@@ -1438,8 +1506,14 @@ function ExportPanel({ exportType, tracks, task, submitting, onRun, onCancel }: 
             type="primary"
             icon={<ExportOutlined />}
             loading={submitting}
-            disabled={selectionMismatch || tracks.length === 0 || !destinationDirectory}
-            onClick={() => onRun(destinationDirectory, concurrency)}
+            disabled={selectionMismatch || tracks.length === 0 || !destinationReady}
+            onClick={() => onRun(exportsLyrics ? {
+              destinationDirectory: destination === "audioDirectory" ? "" : destinationDirectory,
+              destination,
+              fileNameFormat,
+              targetFormat,
+              concurrency,
+            } : { destinationDirectory, concurrency })}
           >
             {t(exportsLyrics ? "tasks.startExportLyrics" : "tasks.startExportCover")}
           </Button>

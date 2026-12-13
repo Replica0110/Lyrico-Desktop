@@ -1,6 +1,7 @@
 use super::processor::{BatchProcessor, ProcessContext, ProcessError, ProcessOutcome};
+use super::rename::render_file_name;
 use crate::audio::{read_embedded_cover, read_track, ArtworkMode};
-use crate::lyrics::{self, LyricFormat};
+use crate::lyrics::{self, LyricFormat, LyricsOptions};
 use serde::Deserialize;
 use serde_json::json;
 use std::fs::{self, OpenOptions};
@@ -12,8 +13,22 @@ use std::sync::atomic::Ordering;
 #[serde(rename_all = "camelCase")]
 struct ExportConfig {
     destination_directory: String,
+    #[serde(default)]
+    destination: ExportDestination,
+    #[serde(default)]
+    file_name_format: String,
+    #[serde(default)]
+    target_format: Option<LyricFormat>,
     #[serde(default = "default_concurrency")]
     concurrency: usize,
+}
+
+#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+enum ExportDestination {
+    #[default]
+    SelectedDirectory,
+    AudioDirectory,
 }
 
 pub(super) struct ExportProcessor;
@@ -29,31 +44,76 @@ impl BatchProcessor for ExportProcessor {
         }
         let config = parse_config(context.task.config_json.as_deref())?;
         let source_path = Path::new(&context.item.song_path);
-        let file_stem = source_path
-            .file_stem()
-            .and_then(|value| value.to_str())
-            .filter(|value| !value.trim().is_empty())
-            .or_else(|| {
-                Path::new(&context.item.file_name)
-                    .file_stem()
-                    .and_then(|value| value.to_str())
-                    .filter(|value| !value.trim().is_empty())
-            })
-            .ok_or_else(|| ProcessError::Failed("Audio file name is invalid".to_string()))?;
-
-        let (extension, contents) = load_export_contents(
-            context.task.task_type.as_str(),
-            source_path,
-            context.artist_separator,
-        )?;
+        let file_stem = audio_file_stem(source_path, &context.item.file_name)?;
+        let (extension, contents, output_stem) = match context.task.task_type.as_str() {
+            "exportLyrics" => {
+                let track = read_track(source_path, context.artist_separator, ArtworkMode::None)
+                    .map_err(|error| ProcessError::Failed(error.to_string()))?;
+                if track.lyrics.trim().is_empty() {
+                    return Err(ProcessError::Skipped("No lyrics".to_string()));
+                }
+                let output_stem = if config.file_name_format.is_empty() {
+                    file_stem
+                } else {
+                    render_file_name(&config.file_name_format, &track)
+                        .map(|name| sanitize_export_file_name(&name))
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or(file_stem)
+                };
+                let (extension, text) = match config.target_format {
+                    Some(target_format) => {
+                        let processed = lyrics::process_text(
+                            &track.lyrics,
+                            &LyricsOptions {
+                                target_format: Some(target_format),
+                                ..LyricsOptions::default()
+                            },
+                        )
+                        .map_err(ProcessError::Failed)?;
+                        (format_extension(target_format), processed.text)
+                    }
+                    None => {
+                        let extension = if lyrics::detect_format(&track.lyrics) == LyricFormat::Ttml
+                        {
+                            "ttml"
+                        } else {
+                            "lrc"
+                        };
+                        (extension, track.lyrics)
+                    }
+                };
+                (extension, text.into_bytes(), output_stem)
+            }
+            "exportCover" => {
+                let contents = read_embedded_cover(source_path)
+                    .map_err(ProcessError::Failed)?
+                    .ok_or_else(|| ProcessError::Skipped("No cover".to_string()))?;
+                ("jpg", contents, file_stem)
+            }
+            other => {
+                return Err(ProcessError::Failed(format!(
+                    "Unsupported export task type: {other}"
+                )))
+            }
+        };
+        let destination = match config.destination {
+            ExportDestination::SelectedDirectory => PathBuf::from(&config.destination_directory),
+            ExportDestination::AudioDirectory => source_path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .ok_or_else(|| {
+                    ProcessError::Failed("Audio folder is unavailable".to_string())
+                })?
+                .to_path_buf(),
+        };
 
         on_progress(0.5);
         if context.cancelled.load(Ordering::Relaxed) {
             return Err(ProcessError::Cancelled("Batch item cancelled".to_string()));
         }
         let output_path = write_with_conflict_suffix(
-            Path::new(&config.destination_directory),
-            file_stem,
+            &destination,
+            &output_stem,
             extension,
             &contents,
         )
@@ -86,34 +146,37 @@ fn default_concurrency() -> usize {
     3
 }
 
-fn load_export_contents(
-    task_type: &str,
-    source_path: &Path,
-    artist_separator: &str,
-) -> Result<(&'static str, Vec<u8>), ProcessError> {
-    match task_type {
-        "exportLyrics" => {
-            let track = read_track(source_path, artist_separator, ArtworkMode::None)
-                .map_err(|error| ProcessError::Failed(error.to_string()))?;
-            if track.lyrics.trim().is_empty() {
-                return Err(ProcessError::Skipped("No lyrics".to_string()));
-            }
-            let extension = if lyrics::detect_format(&track.lyrics) == LyricFormat::Ttml {
-                "ttml"
-            } else {
-                "lrc"
-            };
-            Ok((extension, track.lyrics.into_bytes()))
-        }
-        "exportCover" => {
-            let contents = read_embedded_cover(source_path)
-                .map_err(ProcessError::Failed)?
-                .ok_or_else(|| ProcessError::Skipped("No cover".to_string()))?;
-            Ok(("jpg", contents))
-        }
-        other => Err(ProcessError::Failed(format!(
-            "Unsupported export task type: {other}"
-        ))),
+fn audio_file_stem(source_path: &Path, file_name: &str) -> Result<String, ProcessError> {
+    source_path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            Path::new(file_name)
+                .file_stem()
+                .and_then(|value| value.to_str())
+                .filter(|value| !value.trim().is_empty())
+        })
+        .map(ToString::to_string)
+        .ok_or_else(|| ProcessError::Failed("Audio file name is invalid".to_string()))
+}
+
+fn sanitize_export_file_name(file_name: &str) -> String {
+    file_name
+        .chars()
+        .filter(|character| {
+            !character.is_control()
+                && !matches!(character, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn format_extension(format: LyricFormat) -> &'static str {
+    match format {
+        LyricFormat::Ttml => "ttml",
+        _ => "lrc",
     }
 }
 
@@ -122,18 +185,21 @@ fn parse_config(config_json: Option<&str>) -> Result<ExportConfig, ProcessError>
     let mut config: ExportConfig = serde_json::from_str(raw)
         .map_err(|error| ProcessError::Failed(format!("Invalid export config: {error}")))?;
     config.concurrency = config.concurrency.clamp(1, 5);
-    let destination = Path::new(config.destination_directory.trim());
-    if !destination.is_absolute() {
-        return Err(ProcessError::Failed(
-            "Export destination must be an absolute path".to_string(),
-        ));
+    config.file_name_format = config.file_name_format.trim().to_string();
+    if config.destination == ExportDestination::SelectedDirectory {
+        let destination = Path::new(config.destination_directory.trim());
+        if !destination.is_absolute() {
+            return Err(ProcessError::Failed(
+                "Export destination must be an absolute path".to_string(),
+            ));
+        }
+        if !destination.is_dir() {
+            return Err(ProcessError::Failed(
+                "Export destination is unavailable".to_string(),
+            ));
+        }
+        config.destination_directory = destination.to_string_lossy().to_string();
     }
-    if !destination.is_dir() {
-        return Err(ProcessError::Failed(
-            "Export destination is unavailable".to_string(),
-        ));
-    }
-    config.destination_directory = destination.to_string_lossy().to_string();
     Ok(config)
 }
 
