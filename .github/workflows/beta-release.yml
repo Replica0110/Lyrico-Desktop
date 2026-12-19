@@ -100,7 +100,8 @@ jobs:
           import { readFileSync } from "node:fs";
 
           const lock = JSON.parse(readFileSync("package-lock.json", "utf8"));
-          // A release only changes the root package version, not installed packages.
+          // A release only changes the root version fields, not installed packages.
+          lock.version = "";
           if (lock.packages?.[""]) lock.packages[""].version = "";
           const hash = createHash("sha256").update(JSON.stringify(lock)).digest("hex");
           console.log(`key=${process.version}-${hash}`);
