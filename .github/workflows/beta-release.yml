@@ -108,13 +108,14 @@ jobs:
 
       - name: 缓存前端依赖
         id: node-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: node_modules
           key: node-modules-${{ runner.os }}-${{ steps.frontend-deps.outputs.key }}
 
       - name: 安装前端依赖
         if: steps.node-cache.outputs.cache-hit != 'true'
+        shell: bash
         run: |
           start=$SECONDS
           npm ci --no-audit --no-fund
@@ -152,7 +153,7 @@ jobs:
 
       - name: 缓存 FFmpeg 与 TagLib 原生构建
         id: native-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             src-tauri/.native-build/ffmpeg/x86_64-pc-windows-msvc
