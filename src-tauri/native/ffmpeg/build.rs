@@ -8,10 +8,8 @@ pub fn build() {
     );
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let profile = out.ancestors().nth(3).unwrap();
-    let cache = profile
-        .parent()
-        .unwrap()
-        .join("native/ffmpeg")
+    let cache = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap())
+        .join(".native-build/ffmpeg")
         .join(env::var("TARGET").unwrap());
     fs::create_dir_all(&cache).unwrap();
     // Cargo serializes one profile, but debug and release share this SDK cache.

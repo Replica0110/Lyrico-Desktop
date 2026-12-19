@@ -1,0 +1,215 @@
+name: 构建并发布 Beta
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Beta 版本号，例如 0.2.0-beta.1（可带 v 前缀）'
+        required: true
+        type: string
+  push:
+    tags:
+      - 'v*-beta.*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: beta-release
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    name: 构建 Windows 安装包并发布
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - name: 检出源码与子模块
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: 记录开始时间
+        shell: bash
+        run: echo "BUILD_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: 解析 Beta 版本
+        id: version
+        shell: bash
+        env:
+          RAW_VERSION: ${{ inputs.version || github.ref_name }}
+        run: |
+          raw="$RAW_VERSION"
+          raw="${raw#"${raw%%[![:space:]]*}"}"
+          raw="${raw%"${raw##*[![:space:]]}"}"
+          version="${raw#v}"
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-beta\.[1-9][0-9]*$ ]]; then
+            echo "::error::Beta 版本号必须形如 0.2.0-beta.1（可带 v 前缀），当前为：${raw:-空}"
+            exit 1
+          fi
+          tag="v${version}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          echo "Beta 版本：\`${version}\`，Release 标签：\`${tag}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 安装 Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: 同步 Beta 版本号
+        shell: bash
+        env:
+          BETA_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          node --input-type=module -e '
+          import { readFileSync, writeFileSync } from "node:fs";
+
+          const version = process.env.BETA_VERSION;
+
+          function updateJson(file) {
+            const data = JSON.parse(readFileSync(file, "utf8"));
+            data.version = version;
+            if (file === "package-lock.json" && data.packages?.[""]) {
+              data.packages[""].version = version;
+            }
+            writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`);
+          }
+
+          for (const file of ["package.json", "package-lock.json", "src-tauri/tauri.conf.json"]) {
+            updateJson(file);
+          }
+
+          function replaceVersion(file, pattern, label) {
+            const source = readFileSync(file, "utf8");
+            if (!pattern.test(source)) throw new Error(`无法在 ${file} 中定位${label}`);
+            writeFileSync(file, source.replace(pattern, (_, before, after) => `${before}${version}${after}`));
+          }
+
+          replaceVersion("src-tauri/Cargo.toml", /^(\[package\][\s\S]*?^version = ")[^"]+(")/m, " package 版本");
+          replaceVersion("src-tauri/Cargo.lock", /(\[\[package\]\]\r?\nname = "Lyrico"\r?\nversion = ")[^"]+(")/, " Lyrico 包版本");
+          console.log(`已将应用版本同步为 ${version}`);
+          '
+
+      - name: 计算前端依赖缓存键
+        id: frontend-deps
+        shell: bash
+        run: |
+          node --input-type=module -e '
+          import { createHash } from "node:crypto";
+          import { readFileSync } from "node:fs";
+
+          const lock = JSON.parse(readFileSync("package-lock.json", "utf8"));
+          // A release only changes the root version fields, not installed packages.
+          lock.version = "";
+          if (lock.packages?.[""]) lock.packages[""].version = "";
+          const hash = createHash("sha256").update(JSON.stringify(lock)).digest("hex");
+          console.log(`key=${process.version}-${hash}`);
+          ' >> "$GITHUB_OUTPUT"
+
+      - name: 缓存前端依赖
+        id: node-cache
+        uses: actions/cache@v6
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ steps.frontend-deps.outputs.key }}
+
+      - name: 安装前端依赖
+        if: steps.node-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          start=$SECONDS
+          npm ci --no-audit --no-fund
+          echo "前端依赖安装耗时：$((SECONDS - start)) 秒" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 准备 MSYS2 构建工具
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MSYS
+          release: true
+          update: false
+          install: make diffutils pkgconf nasm
+
+      - name: 计算原生库缓存键
+        id: native-key
+        shell: bash
+        env:
+          LYRICO_MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          {
+            git submodule status
+            rustc -vV
+            printf '%s\n' "$LYRICO_MSYS2_ROOT"
+            "$LYRICO_MSYS2_ROOT/usr/bin/pacman.exe" -Q
+            sha256sum src-tauri/build.rs src-tauri/native/ffmpeg/{CMakeLists.txt,build.rs,build.sh,cl-deps.sh,bridge.c} \
+              src-tauri/native/taglib/CMakeLists.txt src-tauri/native/taglib/bridge.cpp
+          } | sort | sha256sum | cut -d ' ' -f 1 | tr -d '\r' > native-cache-key.txt
+          echo "key=$(cat native-cache-key.txt)" >> "$GITHUB_OUTPUT"
+          echo "原生库缓存键：\`$(cat native-cache-key.txt)\`" >> "$GITHUB_STEP_SUMMARY"
+          rm native-cache-key.txt
+
+      - name: 缓存 FFmpeg 与 TagLib 原生构建
+        id: native-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            src-tauri/.native-build/ffmpeg/x86_64-pc-windows-msvc
+            src-tauri/.native-build/taglib/x86_64-pc-windows-msvc
+          key: native-${{ runner.os }}-${{ env.ImageOS }}-${{ steps.native-key.outputs.key }}
+
+      - name: 缓存 Rust 构建
+        id: rust-cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          cache-workspace-crates: "true"
+          cache-on-failure: "true"
+
+      - name: 构建 NSIS 安装包并发布 Beta Release
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LYRICO_MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        with:
+          projectPath: src-tauri
+          tauriScript: npm run tauri
+          tagName: ${{ steps.version.outputs.tag }}
+          releaseName: Lyrico ${{ steps.version.outputs.tag }}
+          releaseBody: |
+            这是 Lyrico 的 Windows x64 Beta 预发布版本，由 GitHub Actions 云端构建。
+
+            - 下载下方以 `-setup.exe` 结尾的 NSIS 安装包。
+            - 此版本为测试版，安装包未签名，Windows 可能显示 SmartScreen 提示。
+            - 构建提交：`${{ github.sha }}`
+          releaseDraft: false
+          prerelease: true
+          generateReleaseNotes: false
+          uploadUpdaterJson: false
+          uploadUpdaterSignatures: false
+          retryAttempts: 2
+          args: --bundles nsis
+
+      - name: 汇总构建耗时与缓存
+        if: always()
+        shell: bash
+        env:
+          NODE_CACHE_HIT: ${{ steps.node-cache.outputs.cache-hit }}
+          NATIVE_CACHE_HIT: ${{ steps.native-cache.outputs.cache-hit }}
+          RUST_CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+        run: |
+          duration=$(( $(date +%s) - BUILD_STARTED_AT ))
+          {
+            echo "## 构建耗时与缓存"
+            echo ""
+            echo "- 总耗时：${duration} 秒"
+            echo "- 前端 node_modules：${NODE_CACHE_HIT:-未命中}"
+            echo "- FFmpeg / TagLib 原生构建：${NATIVE_CACHE_HIT:-未命中}"
+            echo "- Rust 缓存：${RUST_CACHE_HIT:-未命中}"
+            echo "- 安装包：每次重新构建，不复用旧版本产物"
+            echo ""
+            echo "各步骤耗时见 Actions Steps 日志。"
+          } >> "$GITHUB_STEP_SUMMARY"

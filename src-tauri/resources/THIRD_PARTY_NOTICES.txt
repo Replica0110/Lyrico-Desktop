@@ -25,7 +25,7 @@ TagLib 2.3.2
   Source: https://github.com/taglib/taglib
 
 ------------------------------------------------------------------------------
-NPM PACKAGES (229)
+NPM PACKAGES (230)
 ------------------------------------------------------------------------------
 
 @ant-design/colors 8.0.1
@@ -85,6 +85,10 @@ NPM PACKAGES (229)
   Origin:  npm
 
 @emnapi/core/node_modules/@emnapi/wasi-threads 1.2.3
+  License: MIT
+  Origin:  npm
+
+@emnapi/runtime 1.11.3
   License: MIT
   Origin:  npm
 
