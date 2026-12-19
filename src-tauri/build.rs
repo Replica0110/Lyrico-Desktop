@@ -19,6 +19,10 @@ fn main() {
     import_visual_studio_environment();
     ffmpeg::build();
     let mut build = cmake::Config::new("native/taglib");
+    // Keep native outputs outside Cargo's target directory so CI can cache them
+    // independently of Cargo's per-profile OUT_DIR cleanup.
+    let target = std::env::var("TARGET").unwrap();
+    build.out_dir(format!(".native-build/taglib/{target}"));
     #[cfg(target_os = "windows")]
     {
         build.generator("Ninja");
