@@ -22,7 +22,7 @@ fn main() {
     // Keep native outputs outside Cargo's target directory so CI can cache them
     // independently of Cargo's per-profile OUT_DIR cleanup.
     let target = std::env::var("TARGET").unwrap();
-    let native_root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap())
+    let native_root = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
         .join(".native-build/taglib")
         .join(target);
     // cmake treats a relative out_dir as an install prefix relative to the
