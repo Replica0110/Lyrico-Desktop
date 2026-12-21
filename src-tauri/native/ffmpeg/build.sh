@@ -2,6 +2,7 @@
 set -euo pipefail
 mode=$1; source_dir=$2; build_dir=$3; prefix=$4
 platform=$5; arch=$6; make_program=$7; compiler=$8; jobs=$9
+script_path=$(realpath "${BASH_SOURCE[0]}")
 if [[ "$platform" == windows ]]; then
   export PATH="/usr/bin:/mingw64/bin:$PATH"
   source_dir=$(cygpath -u "$source_dir")
@@ -13,8 +14,20 @@ mkdir -p "$build_dir"
 cd "$build_dir"
 case "$mode" in
 configure)
-  # Configuration changes can remove components. Rebuild the out-of-tree
-  # objects so no stale decoder registration survives a new configuration.
+  signature=$(
+    printf '%s\n' "$platform" "$arch" "$make_program" "$compiler" \
+      "$source_dir" "$build_dir" "$prefix" \
+      "$(git -C "$source_dir" rev-parse HEAD)" \
+      "$(sha256sum "$script_path" "$source_dir/../cl-deps.sh" "$source_dir/configure" | sha256sum)"
+  )
+  signature_file=".lyrico-configure-signature"
+  # ExternalProject runs the configure step even after restoring a build cache.
+  # Reuse its objects only when the source and options are unchanged; otherwise
+  # clean first so removed decoders cannot survive a configuration change.
+  if [[ -f ffbuild/config.mak && -f "$signature_file" ]] \
+    && [[ "$(cat "$signature_file")" == "$signature" ]]; then
+    exit 0
+  fi
   if [[ -f ffbuild/config.mak ]]; then "$make_program" -r distclean; fi
   options=(--disable-everything --disable-autodetect --disable-static --enable-shared
     --disable-programs --disable-doc --disable-debug --disable-avdevice
@@ -28,12 +41,13 @@ configure)
     --enable-parser=flac,mpegaudio,aac,aac_latm,opus,vorbis
     --arch="$arch" --prefix="$prefix")
   case "$platform" in
-    windows) options+=(--toolchain=msvc --dep-cc="$(dirname "${BASH_SOURCE[0]}")/cl-deps.sh") ;;
+    windows) options+=(--toolchain=msvc --dep-cc="$(dirname "$script_path")/cl-deps.sh") ;;
     macos) options+=(--target-os=darwin --cc="$compiler" --install-name-dir=@rpath) ;;
     linux) options+=(--target-os=linux --cc="$compiler") ;;
     *) exit 1 ;;
   esac
   "$source_dir/configure" "${options[@]}"
+  printf '%s\n' "$signature" > "$signature_file"
   ;;
 build) "$make_program" -r -j"$jobs" ;;
 install) "$make_program" -r install-libs install-headers ;;

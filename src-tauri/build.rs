@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[path = "native/ffmpeg/build.rs"]
 mod ffmpeg;
 
@@ -19,6 +19,15 @@ fn main() {
     import_visual_studio_environment();
     ffmpeg::build();
     let mut build = cmake::Config::new("native/taglib");
+    // Keep native outputs outside Cargo's target directory so CI can cache them
+    // independently of Cargo's per-profile OUT_DIR cleanup.
+    let target = std::env::var("TARGET").unwrap();
+    let native_root = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap())
+        .join(".native-build/taglib")
+        .join(target);
+    // cmake treats a relative out_dir as an install prefix relative to the
+    // build directory on Windows, so pass an absolute path.
+    build.out_dir(native_root);
     #[cfg(target_os = "windows")]
     {
         build.generator("Ninja");
