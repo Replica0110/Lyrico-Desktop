@@ -108,6 +108,22 @@
       "skipped": "Skipped",
       "cancelled": "Cancelled"
     },
+    "skipReason": {
+        "noChanges": "No changes to apply",
+        "noConfig": "Missing task configuration",
+        "noCover": "No embedded cover",
+        "noEnabledMetadataSource": "No enabled metadata source",
+        "noFieldsNeedProcessing": "No fields need processing",
+        "noFieldsToUpdate": "No fields to update",
+        "noLyrics": "No embedded lyrics",
+        "noLyricsOperationSelected": "No lyrics operation selected",
+        "noMatchFound": "No matching song found",
+        "noTagEditOperationSelected": "No tag edit operation selected",
+        "noUsableSearchQuery": "No usable search query",
+        "sameFileName": "File name unchanged",
+        "convertedLyricsUnchanged": "Converted lyrics are unchanged",
+        "fileAlreadyMissing": "File was already missing; the library entry was removed"
+    },
     "section": "Batch view",
     "workspace": "Process songs",
     "operationGroups": {

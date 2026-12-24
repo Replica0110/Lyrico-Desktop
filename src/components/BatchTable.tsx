@@ -2,6 +2,7 @@ import { Alert, App, Button, Modal, Select, Table, Tag, type TableProps } from "
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { BatchTask, BatchTaskItem } from "../app/types";
+import { localizeSkipReason } from "../domain/batchSkipReasons";
 import { loadBatchTaskItems } from "../backend/audioApi";
 import { isActiveTask } from "../domain/batchTasks";
 import { batchResultData, batchItemMap } from "../domain/batchPresentation";
@@ -89,7 +90,7 @@ export function BatchResultDetails({ item }: { item: BatchTaskItem }) {
     ["details.referenceLoudness", data.referenceLoudness], ["tasks.resultFields", fields], ["tasks.resultFormat", data.targetFormat],
   ];
   return <div className="batch-result-details">
-    {item.errorMessage && <span>{item.errorMessage}</span>}
+    {item.errorMessage && <span>{localizeSkipReason(item.errorMessage, t)}</span>}
     {values.filter(([, value]) => value !== undefined && value !== null).map(([label, value]) => <span key={label}>{t(label)}: {String(value)}</span>)}
     {Array.isArray(data.warnings) && data.warnings.map((warning, index) => <span key={index}>{String(warning)}</span>)}
   </div>;

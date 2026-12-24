@@ -108,6 +108,22 @@
       "skipped": "已跳过",
       "cancelled": "已取消"
     },
+    "skipReason": {
+        "noChanges": "标签无需更新",
+        "noConfig": "缺少任务配置",
+        "noCover": "没有内嵌封面",
+        "noEnabledMetadataSource": "所选标签源均不可用",
+        "noFieldsNeedProcessing": "没有需要处理的字段",
+        "noFieldsToUpdate": "没有需要更新的字段",
+        "noLyrics": "没有内嵌歌词",
+        "noLyricsOperationSelected": "未选择歌词操作",
+        "noMatchFound": "未找到匹配的歌曲",
+        "noTagEditOperationSelected": "未选择标签操作",
+        "noUsableSearchQuery": "没有可用的搜索关键词",
+        "sameFileName": "文件名没有变化",
+        "convertedLyricsUnchanged": "转换后的歌词没有变化",
+        "fileAlreadyMissing": "文件本来就不在，已从曲库移除"
+    },
     "section": "批处理视图",
     "workspace": "处理歌曲",
     "operationGroups": {
