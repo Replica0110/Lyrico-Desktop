@@ -1,0 +1,148 @@
+name: 只编译成品（不发布）
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-artifacts
+  cancel-in-progress: true
+
+jobs:
+  build-artifacts:
+    name: 构建 Windows 安装包并上传产物
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - name: 检出源码与子模块
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: 记录开始时间
+        shell: bash
+        run: echo "BUILD_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
+
+      - name: 安装 Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+
+      - name: 计算前端依赖缓存键
+        id: frontend-deps
+        shell: bash
+        run: |
+          node --input-type=module -e '
+          import { createHash } from "node:crypto";
+          import { readFileSync } from "node:fs";
+
+          const lock = JSON.parse(readFileSync("package-lock.json", "utf8"));
+          // A build does not change installed packages.
+          lock.version = "";
+          if (lock.packages?.[""]) lock.packages[""].version = "";
+          const hash = createHash("sha256").update(JSON.stringify(lock)).digest("hex");
+          console.log(`key=${process.version}-${hash}`);
+          ' >> "$GITHUB_OUTPUT"
+
+      - name: 缓存前端依赖
+        id: node-cache
+        uses: actions/cache@v6
+        with:
+          path: node_modules
+          key: node-modules-${{ runner.os }}-${{ steps.frontend-deps.outputs.key }}
+
+      - name: 安装前端依赖
+        if: steps.node-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          start=$SECONDS
+          npm ci --no-audit --no-fund
+          echo "前端依赖安装耗时：$((SECONDS - start)) 秒" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 准备 MSYS2 构建工具
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MSYS
+          release: true
+          update: false
+          install: make diffutils pkgconf nasm
+
+      - name: 计算原生库缓存键
+        id: native-key
+        shell: bash
+        env:
+          LYRICO_MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          {
+            git submodule status
+            rustc -vV
+            printf '%s\n' "$LYRICO_MSYS2_ROOT"
+            "$LYRICO_MSYS2_ROOT/usr/bin/pacman.exe" -Q
+            sha256sum src-tauri/build.rs src-tauri/native/ffmpeg/{CMakeLists.txt,build.rs,build.sh,cl-deps.sh,bridge.c} \
+              src-tauri/native/taglib/CMakeLists.txt src-tauri/native/taglib/bridge.cpp
+          } | sort | sha256sum | cut -d ' ' -f 1 | tr -d '\r' > native-cache-key.txt
+          echo "key=$(cat native-cache-key.txt)" >> "$GITHUB_OUTPUT"
+          echo "原生库缓存键：\`$(cat native-cache-key.txt)\`" >> "$GITHUB_STEP_SUMMARY"
+          rm native-cache-key.txt
+
+      - name: 缓存 FFmpeg 与 TagLib 原生构建
+        id: native-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            src-tauri/.native-build/ffmpeg/x86_64-pc-windows-msvc
+            src-tauri/.native-build/taglib/x86_64-pc-windows-msvc
+          key: native-${{ runner.os }}-${{ env.ImageOS }}-${{ steps.native-key.outputs.key }}
+
+      - name: 缓存 Rust 构建
+        id: rust-cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          cache-workspace-crates: "true"
+          cache-on-failure: "true"
+
+      - name: 构建 NSIS 安装包
+        uses: tauri-apps/tauri-action@v1
+        env:
+          LYRICO_MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        with:
+          projectPath: src-tauri
+          tauriScript: npm run tauri
+          args: --bundles nsis
+
+      - name: 上传安装包产物
+        uses: actions/upload-artifact@v5
+        with:
+          name: lyrico-windows-x64-nsis-${{ github.sha }}
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: 汇总构建耗时与缓存
+        if: always()
+        shell: bash
+        env:
+          NODE_CACHE_HIT: ${{ steps.node-cache.outputs.cache-hit }}
+          NATIVE_CACHE_HIT: ${{ steps.native-cache.outputs.cache-hit }}
+          RUST_CACHE_HIT: ${{ steps.rust-cache.outputs.cache-hit }}
+        run: |
+          duration=$(( $(date +%s) - BUILD_STARTED_AT ))
+          {
+            echo "## 构建耗时与缓存"
+            echo ""
+            echo "- 总耗时：${duration} 秒"
+            echo "- 前端 node_modules：${NODE_CACHE_HIT:-未命中}"
+            echo "- FFmpeg / TagLib 原生构建：${NATIVE_CACHE_HIT:-未命中}"
+            echo "- Rust 缓存：${RUST_CACHE_HIT:-未命中}"
+            echo "- 构建提交：\`${{ github.sha }}\`"
+            echo "- 安装包已上传为 workflow 产物，保留 30 天，不创建 Release"
+            echo ""
+            echo "各步骤耗时见 Actions Steps 日志。"
+          } >> "$GITHUB_STEP_SUMMARY"
